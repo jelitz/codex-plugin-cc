@@ -1,8 +1,8 @@
 import fs from "node:fs";
 
 import { getSessionRuntimeStatus } from "./codex.mjs";
-import { getConfig, listJobs, readJobFile, resolveJobFile } from "./state.mjs";
-import { SESSION_ID_ENV } from "./tracked-jobs.mjs";
+import { getConfig, listJobs, readJobFile, resolveJobFile, upsertJob, writeJobFile } from "./state.mjs";
+import { SESSION_ID_ENV, nowIso } from "./tracked-jobs.mjs";
 import { resolveWorkspaceRoot } from "./workspace.mjs";
 
 export const DEFAULT_MAX_STATUS_JOBS = 8;
@@ -10,6 +10,46 @@ export const DEFAULT_MAX_PROGRESS_LINES = 4;
 
 export function sortJobsNewestFirst(jobs) {
   return [...jobs].sort((left, right) => String(right.updatedAt ?? "").localeCompare(String(left.updatedAt ?? "")));
+}
+
+// Local patch (2026-06-04): nothing transitions a job out of running/queued when its
+// worker process dies (crash, kill, reboot), so status reported stale jobs forever.
+function isPidAlive(pid) {
+  if (!Number.isFinite(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+export function reconcileStaleJobs(workspaceRoot, jobs) {
+  return jobs.map((job) => {
+    const active = job.status === "queued" || job.status === "running";
+    if (!active || job.pid == null || job.pid === process.pid || isPidAlive(job.pid)) {
+      return job;
+    }
+    const patch = {
+      status: "failed",
+      phase: "failed",
+      pid: null,
+      errorMessage: `Worker process (pid ${job.pid}) is no longer running; marked failed by the stale-job reconciler.`,
+      completedAt: nowIso()
+    };
+    try {
+      const jobFile = resolveJobFile(workspaceRoot, job.id);
+      if (fs.existsSync(jobFile)) {
+        writeJobFile(workspaceRoot, job.id, { ...readJobFile(jobFile), ...patch });
+      }
+      upsertJob(workspaceRoot, { id: job.id, ...patch });
+    } catch {
+      return job;
+    }
+    return { ...job, ...patch };
+  });
 }
 
 function getCurrentSessionId(options = {}) {
@@ -213,7 +253,9 @@ function matchJobReference(jobs, reference, predicate = () => true) {
 export function buildStatusSnapshot(cwd, options = {}) {
   const workspaceRoot = resolveWorkspaceRoot(cwd);
   const config = getConfig(workspaceRoot);
-  const jobs = sortJobsNewestFirst(filterJobsForCurrentSession(listJobs(workspaceRoot), options));
+  const jobs = sortJobsNewestFirst(
+    filterJobsForCurrentSession(reconcileStaleJobs(workspaceRoot, listJobs(workspaceRoot)), options)
+  );
   const maxJobs = options.maxJobs ?? DEFAULT_MAX_STATUS_JOBS;
   const maxProgressLines = options.maxProgressLines ?? DEFAULT_MAX_PROGRESS_LINES;
 
@@ -241,7 +283,7 @@ export function buildStatusSnapshot(cwd, options = {}) {
 
 export function buildSingleJobSnapshot(cwd, reference, options = {}) {
   const workspaceRoot = resolveWorkspaceRoot(cwd);
-  const jobs = sortJobsNewestFirst(listJobs(workspaceRoot));
+  const jobs = sortJobsNewestFirst(reconcileStaleJobs(workspaceRoot, listJobs(workspaceRoot)));
   const selected = matchJobReference(jobs, reference);
   if (!selected) {
     throw new Error(`No job found for "${reference}". Run /codex:status to inspect known jobs.`);

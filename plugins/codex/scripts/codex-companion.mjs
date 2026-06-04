@@ -940,7 +940,16 @@ async function handleCancel(argv) {
     );
   }
 
-  terminateProcessTree(job.pid ?? Number.NaN);
+  // Local patch (2026-06-04): a taskkill failure must not abort the cancel before
+  // the job record below is marked cancelled (observed with already-dead pids).
+  try {
+    terminateProcessTree(job.pid ?? Number.NaN);
+  } catch (error) {
+    appendLogLine(
+      job.logFile,
+      `Process terminate failed${error instanceof Error && error.message ? `: ${error.message}` : "."}`
+    );
+  }
   appendLogLine(job.logFile, "Cancelled by user.");
 
   const completedAt = nowIso();
