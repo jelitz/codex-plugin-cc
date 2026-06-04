@@ -41,6 +41,12 @@ import { binaryAvailable } from "./process.mjs";
 
 const SERVICE_NAME = "claude_code_codex_plugin";
 const TASK_THREAD_PREFIX = "Codex Companion Task";
+// Local patch (2026-06-04): abort turns when the app server stops sending events
+// instead of awaiting state.completion forever. Override via env if needed.
+const TURN_INACTIVITY_TIMEOUT_MS = Math.max(
+  60_000,
+  Number(process.env.CODEX_COMPANION_TURN_INACTIVITY_MS ?? "") || 15 * 60_000
+);
 const DEFAULT_CONTINUE_PROMPT =
   "Continue from the current thread state. Pick the next highest-value step and follow through until the task is resolved.";
 
@@ -554,7 +560,36 @@ async function captureTurn(client, threadId, startRequest, options = {}) {
   const state = createTurnCaptureState(threadId, options);
   const previousHandler = client.notificationHandler;
 
+  // Local patch (2026-06-04): inactivity watchdog. state.completion only settles on a
+  // turn/completed notification (or inferred completion); if the app server or broker
+  // dies mid-turn no event ever arrives and the await below hangs forever.
+  let lastActivityAt = Date.now();
+  const watchdog = setInterval(() => {
+    if (state.completed) {
+      return;
+    }
+    const idleMs = Date.now() - lastActivityAt;
+    if (idleMs < TURN_INACTIVITY_TIMEOUT_MS) {
+      return;
+    }
+    state.completed = true;
+    clearCompletionTimer(state);
+    const idleMinutes = Math.round(idleMs / 60_000);
+    emitProgress(
+      state.onProgress,
+      `Turn aborted by inactivity watchdog: no app-server activity for ${idleMinutes} minutes.`,
+      "failed"
+    );
+    state.rejectCompletion(
+      new Error(
+        `Codex turn timed out after ${idleMinutes} minutes without app-server activity. The Codex app server or broker may have died; retry with --fresh.`
+      )
+    );
+  }, 30_000);
+  watchdog.unref?.();
+
   client.setNotificationHandler((message) => {
+    lastActivityAt = Date.now();
     if (!state.turnId) {
       state.bufferedNotifications.push(message);
       return;
@@ -576,7 +611,10 @@ async function captureTurn(client, threadId, startRequest, options = {}) {
   });
 
   try {
-    const response = await startRequest();
+    // Race against state.completion so the watchdog can also abort a hung
+    // turn/start RPC (request() has no timeout of its own). state.completion
+    // cannot resolve before the response arrives, so the race is safe.
+    const response = await Promise.race([startRequest(), state.completion]);
     options.onResponse?.(response, state);
     state.turnId = response.turn?.id ?? null;
     if (state.turnId) {
@@ -599,6 +637,7 @@ async function captureTurn(client, threadId, startRequest, options = {}) {
 
     return await state.completion;
   } finally {
+    clearInterval(watchdog);
     clearCompletionTimer(state);
     client.setNotificationHandler(previousHandler ?? null);
   }

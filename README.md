@@ -1,4 +1,25 @@
-# Codex plugin for Claude Code
+# Codex plugin for Claude Code — patched fork (jelitz)
+
+> **이 레포는 [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc)의 포크이며,
+> codex job이 영구히 hang(무한 `running` 고착)되는 결함에 대한 패치를 포함합니다.**
+> 실측 조사에서 전체 job 18건 중 6건이 영구 고착되어 있었고, 근본 원인은
+> (1) turn 실행 경로에 wall-clock 타임아웃이 전무하고, (2) worker 프로세스가 죽어도
+> job 상태를 정리하는 주체가 없기 때문이었습니다.
+
+## Fork patches (v1.0.5)
+
+| 패치 | 파일 | 내용 |
+|---|---|---|
+| Turn inactivity watchdog | `plugins/codex/scripts/lib/codex.mjs` | app-server 이벤트가 15분간 없으면 turn을 명확한 에러로 abort (이전: `await state.completion` 무한 대기). `CODEX_COMPANION_TURN_INACTIVITY_MS` 환경변수로 조정 가능. 최초 `turn/start` RPC hang도 `Promise.race`로 커버 |
+| Stale-job reconciler | `plugins/codex/scripts/lib/job-control.mjs` | status 조회 시 기록된 worker pid의 생존을 확인하고, 죽은 `running`/`queued` job을 사유와 함께 `failed`로 자동 전이 (이전: 영원히 running으로 거짓 보고) |
+| Robust cancel | `plugins/codex/scripts/codex-companion.mjs` | `terminateProcessTree` 실패(이미 죽은 pid 등)가 cancelled 마킹을 중단시키지 않도록 예외 흡수 |
+| Background by default | `plugins/codex/agents/codex-rescue.md`, `plugins/codex/commands/rescue.md` | rescue 기본 실행 모드를 foreground → background로 변경. stalled turn이 호출 측 Bash tool을 무한 블로킹하지 못하도록 함 |
+
+검증: 침묵하는 stub app-server 상대로 watchdog이 64초 만에 abort + `failed` 기록,
+실제 고착 job 7건이 reconciler로 자동 정리됨을 확인. 상세 내역은
+[`plugins/codex/CHANGELOG.md`](./plugins/codex/CHANGELOG.md) 참고.
+
+---
 
 Use Codex from inside Claude Code for code reviews or to delegate tasks to Codex.
 
@@ -24,8 +45,10 @@ they already have.
 Add the marketplace in Claude Code:
 
 ```bash
-/plugin marketplace add openai/codex-plugin-cc
+/plugin marketplace add jelitz/codex-plugin-cc
 ```
+
+(원본 마켓플레이스 `openai/codex-plugin-cc`를 이미 추가했다면 먼저 제거하거나, 이 포크를 별도로 추가하세요.)
 
 Install the plugin:
 

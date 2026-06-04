@@ -4,14 +4,14 @@
     "name": "OpenAI"
   },
   "metadata": {
-    "description": "Codex plugins to use in Claude Code for delegation and code review.",
-    "version": "1.0.4"
+    "description": "Codex plugins to use in Claude Code for delegation and code review. (jelitz fork: hang-prevention patches — turn inactivity watchdog, stale-job reconciler, robust cancel, background-by-default rescue)",
+    "version": "1.0.5"
   },
   "plugins": [
     {
       "name": "codex",
-      "description": "Use Codex from Claude Code to review code or delegate tasks.",
-      "version": "1.0.4",
+      "description": "Use Codex from Claude Code to review code or delegate tasks. Patched fork: fixes jobs hanging forever in running state.",
+      "version": "1.0.5",
       "author": {
         "name": "OpenAI"
       },
